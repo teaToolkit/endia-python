@@ -259,13 +259,13 @@ class MachinesClient:
 		*,
 		purpose: str | None = None,
 		purpose_detail: str | None = None,
-		stage: str | None = None,
 		workload: int | None = None,
 		progress: int | None = None,
 	) -> MachineSummary:
 		"""Changes a machine's purpose and the progress it reports: ``endia update``. It changes nothing else about the machine.
 
-		A value left out as None stays as it is. The change applies in one step, the purpose first.
+		A value left out as None stays as it is. The change applies in one step, the purpose first. A machine takes no stage: the
+		stage of its fleet covers it, and ``FleetsClient.update`` sets that.
 
 		Args:
 			purpose: What the machine is being used for, in one line of 1 to 200 characters, which replaces the machine's own purpose
@@ -273,9 +273,6 @@ class MachinesClient:
 				and removes the machine's progress.
 			purpose_detail: Markdown notes of at most 65536 bytes in UTF-8. It needs ``purpose`` that is not empty. Leaving it out
 				with a ``purpose`` clears the detail stored before.
-			stage: What the work is doing now, in 1 to 200 characters without a line break. It starts a new stage, which removes the
-				machine's progress and workload, and the stage that ends is appended to the history. Only a machine outside a fleet
-				takes one. ``""`` ends the stage without starting another.
 			workload: The total amount of work, an integer of 0 or more, or -1 to remove it. The service accepts it only in the same
 				call as ``progress``, and refuses it with ``PROGRESS_CONFLICT`` while the machine's fleet holds the workload.
 			progress: The amount of work done, an integer of 0 or more, or -1 to remove the machine's progress and workload.
@@ -288,7 +285,7 @@ class MachinesClient:
 				has a line break or the detail is too long; or ``workload`` or ``progress`` is not an integer of -1 or more.
 				Nothing is sent then.
 		"""
-		body = update_body(purpose=purpose, purpose_detail=purpose_detail, stage=stage, workload=workload, progress=progress)
+		body = update_body(purpose=purpose, purpose_detail=purpose_detail, stage=None, workload=workload, progress=progress)
 		answer = self._connection.change("POST", _path(machine) + "/update", json_body=body)
 		return _wire.read(answer.json(), MachineSummary)
 

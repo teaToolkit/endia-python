@@ -1,5 +1,6 @@
 """Updates and progress through the fake service: the request each option sends, the client-side refusals, and the records read."""
 
+import inspect
 import json
 from typing import Any
 
@@ -102,11 +103,10 @@ def test_counts_of_minus_one_and_zero_are_sent_and_an_omitted_option_is_not(serv
 def test_every_option_is_sent_under_its_member_name(service: FakeService, client: EastIndiaClient) -> None:
 	service.route("POST", "/v1/machines/lab-1/update", answering(MACHINE_SUMMARY))
 
-	client.machines.update("lab-1", purpose="Run", purpose_detail="Notes", stage="Run tests 2/2", workload=40, progress=12)
+	client.machines.update("lab-1", purpose="Run", purpose_detail="Notes", workload=40, progress=12)
 
 	assert sent_to_machine(service) == {
 		"purpose": {"title": "Run", "detail": "Notes"},
-		"stage": "Run tests 2/2",
 		"workload": 40,
 		"progress": 12,
 	}
@@ -144,16 +144,10 @@ def test_a_workload_conflict_raises_with_its_message_and_where_the_workload_is_h
 	assert refused.value.error.details == {"workloadOn": WorkloadOn.FLEET}
 
 
-def test_a_stage_on_a_machine_of_a_fleet_raises_invalid_request_with_its_field(service: FakeService, client: EastIndiaClient) -> None:
-	error = {"code": "INVALID_REQUEST", "message": "The fleet's stage covers its machines.", "fieldPath": "stage", "details": None}
-	service.route("POST", "/v1/machines/lab-1/update", answering(error, 400))
-
-	with pytest.raises(EastIndiaApiError) as refused:
-		client.machines.update("lab-1", stage="Run tests")
-
-	assert refused.value.code == ErrorCode.INVALID_REQUEST
-	assert refused.value.error is not None
-	assert refused.value.error.field_path == "stage"
+def test_a_machine_update_offers_no_stage_and_a_fleet_update_does(client: EastIndiaClient) -> None:
+	with pytest.raises(TypeError, match="stage"):
+		client.machines.update("lab-1", stage="Run tests")  # type: ignore[call-arg]
+	assert "stage" in inspect.signature(client.fleets.update).parameters
 
 
 # Refusals before any request
@@ -186,26 +180,26 @@ def test_an_invalid_update_is_refused_before_anything_is_sent(
 # Records
 
 
-def test_a_machine_outside_a_fleet_reads_its_progress(service: FakeService, client: EastIndiaClient) -> None:
-	progress = {"stage": "Run tests 2/2", "progress": 12, "workload": 40, "updated": UPDATED}
+def test_a_machine_reads_its_progress(service: FakeService, client: EastIndiaClient) -> None:
+	progress = {"progress": 12, "workload": 40, "updated": UPDATED}
 	service.route("GET", "/v1/machines", answering([{**MACHINE_SUMMARY, "progress": progress}, MACHINE_SUMMARY]))
 
 	reported, silent = client.machines.list()
 
 	assert reported.progress is not None
-	assert (reported.progress.stage, reported.progress.progress, reported.progress.workload) == ("Run tests 2/2", 12, 40)
+	assert (reported.progress.progress, reported.progress.workload) == (12, 40)
 	assert reported.progress.updated.microsecond == 123456
 	assert silent.progress is None
 
 
 def test_a_machine_with_progress_and_no_workload_reads_no_workload(service: FakeService, client: EastIndiaClient) -> None:
-	progress = {"stage": None, "progress": 3, "workload": None, "updated": UPDATED}
+	progress = {"progress": 3, "workload": None, "updated": UPDATED}
 	service.route("POST", "/v1/machines/lab-1/update", answering({**MACHINE_SUMMARY, "progress": progress}))
 
 	machine = client.machines.update("lab-1", progress=3)
 
 	assert machine.progress is not None
-	assert (machine.progress.stage, machine.progress.progress, machine.progress.workload) == (None, 3, None)
+	assert (machine.progress.progress, machine.progress.workload) == (3, None)
 
 
 @pytest.mark.parametrize(
@@ -255,7 +249,7 @@ def test_the_purpose_answers_carry_progress_and_stage_history_entries(service: F
 		{"time": "2026-11-04T11:00:00.0000000Z", "action": "stage", "stage": "Run tests", "done": None, "total": None, "setBy": "client"},
 	]
 	fleet_progress = {"stage": "Deploy", "done": None, "total": None, "workloadOn": None, "openEnded": False, "updated": UPDATED}
-	machine_progress = {"stage": "Run tests 2/2", "progress": 1, "workload": 2, "updated": UPDATED}
+	machine_progress = {"progress": 1, "workload": 2, "updated": UPDATED}
 	service.route("GET", "/v1/fleets/nightly/purpose", answering({"purpose": None, "progress": fleet_progress, "history": history}))
 	service.route(
 		"GET",

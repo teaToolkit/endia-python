@@ -29,9 +29,6 @@ class MachineProgress:
 	updated: datetime
 	"""When the machine's values last changed."""
 
-	stage: str | None = None
-	"""What the work is doing now, in the caller's words. Only a machine outside a fleet has one: its fleet's stage covers the machines of a fleet."""
-
 	progress: int | None = None
 	"""The amount of work the machine has done, in the caller's unit."""
 
