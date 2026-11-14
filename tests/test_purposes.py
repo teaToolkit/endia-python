@@ -1,4 +1,4 @@
-"""Purposes through the fake service: sent with ``compose up`` as the CLI sends them, set and cleared by their routes, and read in records."""
+"""Purposes through the fake service: sent with ``compose up`` as the CLI sends them, and read in records."""
 
 import io
 import json
@@ -71,29 +71,6 @@ def test_fleet_up_without_a_purpose_sends_no_purpose_json(service: FakeService, 
 
 	(up,) = service.requests_to("PUT", f"/v1/fleets/{FLEET}")
 	assert list(archive_of(up.body)) == ["compose.json"]
-
-
-def test_set_purpose_puts_the_title_and_detail_and_reads_the_stored_purpose(service: FakeService, client: EastIndiaClient) -> None:
-	service.route(
-		"PUT", f"/v1/machines/{FLEET}-lab-1/purpose", answering({"purpose": STORED, "effective": STORED, "purposeSource": "machine"})
-	)
-
-	result = client.machines.set_purpose(f"{FLEET}-lab-1", "Nightly UI run", "# Notes")
-
-	(put,) = service.requests_to("PUT", f"/v1/machines/{FLEET}-lab-1/purpose")
-	assert json.loads(put.body) == {"title": "Nightly UI run", "detail": "# Notes"}
-	assert result.purpose is not None
-	assert result.purpose.set_by == "client"
-	assert result.purpose_source == PurposeSource.MACHINE
-
-
-def test_clear_purpose_of_a_fleet_deletes_it_and_reads_no_purpose(service: FakeService, client: EastIndiaClient) -> None:
-	service.route("DELETE", f"/v1/fleets/{FLEET}/purpose", answering({"purpose": None}))
-
-	result = client.fleets.clear_purpose(FLEET)
-
-	assert result.purpose is None
-	assert len(service.requests_to("DELETE", f"/v1/fleets/{FLEET}/purpose")) == 1
 
 
 def test_fleet_purpose_reads_the_purpose_and_its_history(service: FakeService, client: EastIndiaClient) -> None:
@@ -175,17 +152,17 @@ def test_a_title_with_a_line_break_is_refused_before_anything_is_sent(service: F
 	with pytest.raises(ValueError, match="one line"):
 		client.fleets.up(MODEL, purpose=title)
 	with pytest.raises(ValueError, match="one line"):
-		client.machines.set_purpose("lab-1", title)
+		client.machines.update("lab-1", purpose=title)
 
 	assert service.requests == []
 
 
 def test_a_detail_over_64_kib_in_utf_8_is_refused_but_exactly_64_kib_is_sent(service: FakeService, client: EastIndiaClient) -> None:
-	service.route("PUT", "/v1/fleets/lab/purpose", answering({"purpose": STORED}))
+	service.route("POST", "/v1/fleets/lab/update", answering({"name": "lab", "status": "running(1)", "configFiles": []}))
 	two_bytes_each = "é" * (MAX_DETAIL_BYTES // 2)
 
-	client.fleets.set_purpose("lab", "Run", two_bytes_each)
+	client.fleets.update("lab", purpose="Run", purpose_detail=two_bytes_each)
 	with pytest.raises(ValueError, match="65536 bytes"):
-		client.fleets.set_purpose("lab", "Run", two_bytes_each + "x")
+		client.fleets.update("lab", purpose="Run", purpose_detail=two_bytes_each + "x")
 
-	assert len(service.requests_to("PUT", "/v1/fleets/lab/purpose")) == 1
+	assert len(service.requests_to("POST", "/v1/fleets/lab/update")) == 1

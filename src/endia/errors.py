@@ -51,6 +51,7 @@ class ErrorCode(str, enum.Enum):
 	BUILD_FAILED = "BUILD_FAILED"
 	CANCELLED = "CANCELLED"
 	INTERRUPTED = "INTERRUPTED"
+	PROGRESS_CONFLICT = "PROGRESS_CONFLICT"
 	INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -71,7 +72,8 @@ class ApiError:
 	"""The field at fault: a request member such as ``reference``, a Compose path or a recipe position; None when none is."""
 
 	details: dict[str, Any] | None = None
-	"""Data that some codes carry, such as ``candidates`` for an ambiguous prefix or ``tree`` for a selector that matched nothing."""
+	"""Data that some codes carry, such as ``candidates`` for an ambiguous prefix, ``tree`` for a selector that matched nothing, or ``workloadOn`` (``fleet``
+	or ``machines``) for ``PROGRESS_CONFLICT``, which says where the workload is held."""
 
 
 class EastIndiaError(Exception):

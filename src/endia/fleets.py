@@ -22,7 +22,9 @@ from ._query import Query, segment
 from .errors import MachineFailedError
 from .machines import MachineHealth, MachineLogLine, MachineState, MachineSummary, log_query
 from .operations import OperationHandle, OperationsClient, handle_of
-from .purposes import FleetPurpose, FleetPurposeResult, PurposeDetail, PurposeSummary, purpose_body
+from .progress import FleetProgress
+from .purposes import FleetPurpose, PurposeDetail, PurposeSummary, purpose_body
+from .updates import update_body
 
 _FLEETS = "/v1/fleets"
 _PURPOSE = "/purpose"
@@ -42,6 +44,9 @@ class FleetSummary:
 	config_files: list[str]
 	purpose: PurposeSummary | None = None
 	"""What the fleet is being used for, or None when it has no purpose."""
+
+	progress: FleetProgress | None = None
+	"""How far the fleet's work has got, or None when nothing is reported."""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -77,6 +82,9 @@ class FleetDetail:
 	updated: datetime
 	purpose: PurposeDetail | None = None
 	"""What the fleet is being used for, in full, or None when it has no purpose. Each machine without a purpose of its own has it."""
+
+	progress: FleetProgress | None = None
+	"""How far the fleet's work has got, or None when nothing is reported."""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -164,7 +172,7 @@ class FleetMachinesResult:
 
 
 class FleetsClient:
-	"""The fleet routes: up and its dry run, down, stop, start, restart, list, inspect and logs, a fleet's purpose, and a wait for a fleet's
+	"""The fleet routes: up and its dry run, down, stop, start, restart, list, inspect and logs, a fleet's purpose and progress, and a wait for a fleet's
 	machines to be ready and healthy. A fleet is named by its project name.
 	"""
 
@@ -297,23 +305,44 @@ class FleetsClient:
 		"""Reads a fleet's purpose with every change to it while the fleet has existed: ``endia purpose show``."""
 		return _wire.read(self._connection.read(_path(fleet) + _PURPOSE), FleetPurpose)
 
-	def set_purpose(self, fleet: str, title: str, detail: str | None = None) -> FleetPurposeResult:
-		"""Replaces a fleet's whole purpose, which its machines without a purpose of their own have: ``endia purpose set``.
+	def update(
+		self,
+		fleet: str,
+		*,
+		purpose: str | None = None,
+		purpose_detail: str | None = None,
+		stage: str | None = None,
+		workload: int | None = None,
+		progress: int | None = None,
+	) -> FleetSummary:
+		"""Changes a fleet's purpose and the progress it reports: ``endia update``. It changes nothing else about the fleet.
+
+		A value left out as None stays as it is. The change applies in one step, the purpose first.
 
 		Args:
-			title: What the fleet is being used for, in one line of 1 to 200 characters.
-			detail: Markdown notes of at most 65536 bytes in UTF-8. None clears the detail stored before.
+			purpose: What the fleet is being used for, in one line of 1 to 200 characters, which replaces the fleet's purpose; its
+				machines without a purpose of their own have it. ``""`` clears it and removes the fleet's progress.
+			purpose_detail: Markdown notes of at most 65536 bytes in UTF-8. It needs ``purpose`` that is not empty. Leaving it out
+				with a ``purpose`` clears the detail stored before.
+			stage: What the work is doing now, in 1 to 200 characters without a line break. It starts a new stage, which removes the
+				fleet's workload and its machines' progress and workloads, and the stage that ends is appended to the history.
+				``""`` ends the stage without starting another.
+			workload: The total amount of work, an integer of 0 or more, or -1 to remove the fleet's workload. The service refuses
+				it with ``PROGRESS_CONFLICT`` while any machine of the fleet holds a workload.
+			progress: Only -1 is accepted on a fleet: it removes all the fleet's progress, the stage, the workload and every
+				machine's progress and workload. A fleet's done figure is the sum of its machines' progress.
+
+		Returns:
+			The fleet as ``list`` gives it, once changed.
 
 		Raises:
-			ValueError: The title has a line break, or the detail is too long. Nothing is sent then.
+			ValueError: Nothing is given to change; ``purpose_detail`` is given without a ``purpose`` that is not empty; the title
+				has a line break or the detail is too long; or ``workload`` or ``progress`` is not an integer of -1 or more.
+				Nothing is sent then.
 		"""
-		body = purpose_body(title, detail)
-		answer = self._connection.change("PUT", _path(fleet) + _PURPOSE, json_body=body)
-		return _wire.read(answer.json(), FleetPurposeResult)
-
-	def clear_purpose(self, fleet: str) -> FleetPurposeResult:
-		"""Removes a fleet's purpose: ``endia purpose clear``. Clearing a fleet without a purpose changes nothing."""
-		return _wire.read(self._connection.change("DELETE", _path(fleet) + _PURPOSE).json(), FleetPurposeResult)
+		body = update_body(purpose=purpose, purpose_detail=purpose_detail, stage=stage, workload=workload, progress=progress)
+		answer = self._connection.change("POST", _path(fleet) + "/update", json_body=body)
+		return _wire.read(answer.json(), FleetSummary)
 
 	def wait(self, fleet: str, *, services: Sequence[str] = (), timeout: float | None = None) -> builtins.list[MachineSummary]:
 		"""Waits until a fleet's machines are running and ready, and healthy when they have a health check, as

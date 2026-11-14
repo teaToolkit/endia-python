@@ -1,9 +1,8 @@
 """Purposes: what a fleet or a machine is being used for, as its caller said when setting it.
 
 A purpose is a one-line title with optional Markdown notes, its detail. EastIndia stores and shows a purpose and does nothing else
-with it. A machine without a purpose of its own has its fleet's. The routes that read, set and clear a purpose are
-``FleetsClient.purpose`` and ``MachinesClient.purpose`` with their ``set_purpose`` and ``clear_purpose``, which
-``endia purpose show``, ``set`` and ``clear`` use.
+with it. A machine without a purpose of its own has its fleet's. ``FleetsClient.purpose`` and ``MachinesClient.purpose`` read a purpose, as ``endia purpose show`` does, and
+``FleetsClient.update`` and ``MachinesClient.update`` set and clear it, as ``endia update`` does.
 """
 
 from __future__ import annotations
@@ -11,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+
+from .progress import FleetProgress, MachineProgress
 
 MAX_DETAIL_BYTES = 65536
 """The most bytes a purpose's detail may take in UTF-8: 64 KiB."""
@@ -37,6 +38,9 @@ class PurposeAction:
 
 	CLEARED = "cleared"
 	"""A caller removed the purpose that was stored."""
+
+	STAGE = "stage"
+	"""A stage of the progress ended, and the entry holds its final counts."""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -74,10 +78,19 @@ class PurposeHistoryEntry:
 
 	set_by: str
 	title: str | None = None
-	"""The title that was set, or None for a clearing."""
+	"""The title that was set, or None for a clearing or a stage."""
 
 	detail: str | None = None
-	"""The detail that was set, or None for a clearing or a purpose set without detail."""
+	"""The detail that was set, or None for a clearing, a stage, or a purpose set without detail."""
+
+	stage: str | None = None
+	"""For a ``stage`` entry, the stage that ended, in the caller's words."""
+
+	done: int | None = None
+	"""For a ``stage`` entry, the figure done when the stage ended, or None when nothing was done or reported."""
+
+	total: int | None = None
+	"""For a ``stage`` entry, the total when the stage ended, or None when none was reported."""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -88,14 +101,8 @@ class FleetPurpose:
 	"""The changes, oldest first."""
 
 	purpose: PurposeDetail | None = None
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class FleetPurposeResult:
-	"""A fleet's purpose once a change is stored."""
-
-	purpose: PurposeDetail | None = None
-	"""The purpose just set, or None after a clearing."""
+	progress: FleetProgress | None = None
+	"""The fleet's progress, or None when nothing is reported."""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -114,23 +121,12 @@ class MachinePurpose:
 	purpose_source: str | None = None
 	"""One of ``PurposeSource``, or None when no purpose is in effect."""
 
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class MachinePurposeResult:
-	"""A machine's own purpose once a change is stored, and the purpose in effect then."""
-
-	purpose: PurposeDetail | None = None
-	"""The machine's own purpose just set, or None after a clearing."""
-
-	effective: PurposeDetail | None = None
-	"""After a clearing, the machine's fleet's purpose, or None."""
-
-	purpose_source: str | None = None
-	"""One of ``PurposeSource``, or None when no purpose is in effect."""
+	progress: MachineProgress | None = None
+	"""The machine's own progress, or None when nothing is reported."""
 
 
 def purpose_body(title: str, detail: str | None) -> dict[str, Any]:
-	"""Gives the JSON of a purpose a caller sets: the body of ``PUT .../purpose`` and the content of ``purpose.json`` in the
+	"""Gives the JSON of a purpose a caller sets: the ``purpose`` member of an update, and the content of ``purpose.json`` in the
 	archive of ``compose up``. An absent detail is left out of it.
 
 	Raises:
