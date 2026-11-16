@@ -54,7 +54,8 @@ class FleetProgress:
 	"""What the work is doing now, in the caller's words."""
 
 	done: int | None = None
-	"""The sum of the machines' progress, or None when no machine reported progress."""
+	"""The sum of the counted machines' progress, or None when none reported progress and the fleet has no total. A fleet with a
+	total and no progress yet has done 0."""
 
 	total: int | None = None
 	"""The amount of work to do: the fleet's workload or the sum of its machines', or None when neither was reported."""

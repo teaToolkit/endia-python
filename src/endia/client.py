@@ -105,7 +105,7 @@ class EastIndiaClient:
 		self.stats = StatsClient(self._connection)
 		"""Readings of a machine or the host."""
 		self.system = SystemClient(self._connection, self.operations)
-		"""Disk usage and prune."""
+		"""Disk usage, prune and the service's snapshot of the system."""
 
 	@classmethod
 	def from_env(cls, environment: Mapping[str, str] | None = None, *, request_timeout: float = DEFAULT_REQUEST_TIMEOUT) -> EastIndiaClient:

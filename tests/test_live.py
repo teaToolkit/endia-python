@@ -167,6 +167,15 @@ def test_desktop_launch_then_wait_finds_the_programs_window(client: EastIndiaCli
 		client.processes.stop(machine, launched.process_id, timeout=0, started=launched.started)
 
 
+def test_system_state_finds_the_ready_machine_and_its_fleet_in_one_snapshot(client: EastIndiaClient, machine: str) -> None:
+	state = client.system.state()
+
+	assert state.version >= 1
+	assert state.refresh_interval_milliseconds == client.info().config.state_refresh_milliseconds
+	assert [each.ready for each in state.machines if each.name == machine] == [True]
+	assert FLEET in [each.name for each in state.fleets]
+
+
 def test_refusal_carries_its_code(client: EastIndiaClient, machine: str) -> None:
 	with pytest.raises(EastIndiaApiError) as refused:
 		client.desktop.invoke(machine, 4, "Window[sdk-python-no-such-window]/Button[OK]")

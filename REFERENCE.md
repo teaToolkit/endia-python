@@ -55,6 +55,8 @@ print([(stage.name, stage.cache_hit) for stage in app.stages])   # [('tools', Tr
 
 `result()` returns once every machine the operation created, recreated or started is ready: Windows has booted, the machine is configured, and when its image signs a user in by itself, that user is signed in with the desktop helper running. A test can drive the desktop as soon as `result()` returns, with no polling of its own. `fleets.wait` then does what `endia compose up --wait` adds: it waits for health checks to pass, checks machines that were kept running as well, and raises `MachineFailedError` when a machine exits or becomes unhealthy. `machines.inspect` gives `ready` too, with the same meaning as in `machines.list`.
 
+`system.state()` reads the service's snapshot of the system in one answer: every machine and every fleet in every state, as `machines.list(all=True)` and `fleets.list(all=True)` list them, and `hyper_v` as `info()` gives it, with the snapshot's `version`, the time its read began (`taken`), how long the read took (`read_milliseconds`) and the interval in effect (`refresh_interval_milliseconds`). The service reads the snapshot every `stateRefreshMilliseconds` (1000 by default, 250 to 60000; `info().config.state_refresh_milliseconds`), and again at once when a machine or fleet record has changed since its last read, so a change made before the request is in the answer; the listings, inspect and `info()` answer from the same snapshot.
+
 ```python
 import json, subprocess
 
@@ -186,6 +188,7 @@ with EastIndiaClient.from_env() as client:
 * It has no asynchronous client: test runners are mostly synchronous.
 * It does not reach the named pipe. `from_env` refuses a context on the pipe, which is the built-in context `default` on Windows.
 * It has no client-certificate routes (`endia context export`, `cert ls`, `cert rm`): the service answers them only on the named pipe.
+* It cannot change how often the service reads its snapshot of the system (`PUT /v1/system/state-refresh`): the service accepts that change only on the named pipe, and refuses it over HTTPS with `PERMISSION_DENIED`.
 * It reads no Compose file: `fleets.up` takes the resolved model.
 * A copy never follows a symbolic link, as `endia cp` does without `-L`.
 * A client is used from one thread at a time.

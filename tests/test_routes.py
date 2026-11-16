@@ -259,6 +259,54 @@ def test_screenshot_reads_the_png_and_its_headers(service: FakeService, client: 
 	assert "Idempotency-Key" not in service.requests_to("POST", "/v1/machines/lab-1/desktop/screenshot")[0].headers
 
 
+def test_system_state_reads_every_machine_and_fleet_from_one_snapshot(service: FakeService, client: EastIndiaClient) -> None:
+	machine = {
+		"id": "6f0c2a1e-4b7d-4e55-9c3a-2d8e1f7b9a10",
+		"name": "nightly-worker-1",
+		"fleet": "nightly",
+		"service": "worker",
+		"index": 1,
+		"image": "lab/dotnet:10",
+		"imageDigest": DIGEST,
+		"command": "",
+		"created": "2026-11-16T08:00:00.0000000Z",
+		"state": "running",
+		"status": "Up 90 minutes",
+		"exitCode": None,
+		"ready": True,
+		"health": "none",
+		"ports": [],
+		"purpose": None,
+		"purposeSource": None,
+		"progress": None,
+	}
+	fleet = {"name": "nightly", "status": "running(1)", "configFiles": ["compose.yaml"], "purpose": None, "progress": None}
+	service.route(
+		"GET",
+		"/v1/system/state",
+		answer(
+			{
+				"version": 7,
+				"taken": "2026-11-16T09:30:00.0000000Z",
+				"readMilliseconds": 12,
+				"refreshIntervalMilliseconds": 1000,
+				"hyperV": {"ready": True, "reason": None, "internetSwitch": "Default Switch", "internetSwitchPresent": True},
+				"machines": [machine],
+				"fleets": [fleet],
+			}
+		),
+	)
+
+	state = client.system.state()
+
+	assert (state.version, state.read_milliseconds, state.refresh_interval_milliseconds) == (7, 12, 1000)
+	assert state.taken == datetime(2026, 11, 16, 9, 30, tzinfo=timezone.utc)
+	assert state.hyper_v.ready
+	assert [(each.name, each.state, each.ready) for each in state.machines] == [("nightly-worker-1", "running", True)]
+	assert [(each.name, each.status) for each in state.fleets] == [("nightly", "running(1)")]
+	assert "idempotency-key" not in {name.lower() for name in service.requests_to("GET", "/v1/system/state")[0].headers}
+
+
 # Examples of misuse
 
 

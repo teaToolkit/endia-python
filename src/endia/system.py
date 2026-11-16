@@ -1,4 +1,5 @@
-"""The service as a whole: its version, the host's description, and the disk space its images, machines and volumes hold."""
+"""The service as a whole: its version, the host's description, its snapshot of the system, and the disk space its images, machines
+and volumes hold."""
 
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ from . import _wire
 from ._connection import Connection
 from ._query import Query
 from ._wire import wire
+from .fleets import FleetSummary
+from .machines import MachineSummary
 from .operations import OperationHandle, OperationsClient, handle_of
 
 
@@ -96,6 +99,9 @@ class HostConfigurationView:
 	turn_off_timeout_seconds: int
 	ssh_ready_timeout_seconds: int
 	stats_read_timeout_seconds: int
+	state_refresh_milliseconds: int
+	"""The interval at which the service reads its snapshot of the system (``SystemClient.state``), which a caller on the service's
+	named pipe can change while the service runs."""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -228,8 +234,46 @@ class PruneResult:
 	"""The build-cache entries deleted, by digest: the results of recipe stages below a build's target that nothing used."""
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SystemState:
+	"""The service's latest snapshot of the system: every machine and fleet in every state, and Hyper-V's status, from one read.
+
+	The service reads every machine record, every fleet record and the power state of every Hyper-V virtual machine into one
+	snapshot every ``stateRefreshMilliseconds``, and again at once when a machine or fleet record changed since its last read. The
+	machine and fleet listings, inspect and ``info`` answer from that snapshot, so this answer agrees with each of them given from
+	the same snapshot.
+	"""
+
+	version: int
+	"""The snapshot's number: 1 for the first the service published since it started, and one more for each after it."""
+
+	taken: datetime
+	"""When the snapshot's read began."""
+
+	read_milliseconds: int
+	"""How long the snapshot's read took, in whole milliseconds."""
+
+	refresh_interval_milliseconds: int
+	"""The interval between reads that was in effect when this one began, in milliseconds: ``stateRefreshMilliseconds``."""
+
+	hyper_v: HyperVStatus
+	"""Whether Hyper-V was ready at the read, worded as ``info`` words it."""
+
+	machines: list[MachineSummary]
+	"""Every machine in every state, sorted by name, as ``machines.list(all=True)`` lists them."""
+
+	fleets: list[FleetSummary]
+	"""Every fleet, sorted by name, as ``fleets.list(all=True)`` lists them, counting its machines in every state."""
+
+
 class SystemClient:
-	"""The disk space routes: ``system df``, which answers at once, and ``system prune``, which starts an operation."""
+	"""The system routes: ``system df``, which answers at once; ``system prune``, which starts an operation; and the service's
+	snapshot of the system, which answers at once.
+
+	The service also has a route that changes how often the snapshot is read, ``PUT /v1/system/state-refresh``. This client has no
+	method for it, because the service answers it only on its named pipe, which this client does not reach: over HTTPS it is
+	refused with ``PERMISSION_DENIED``.
+	"""
 
 	def __init__(self, connection: Connection, operations: OperationsClient) -> None:
 		self._connection = connection
@@ -238,6 +282,13 @@ class SystemClient:
 	def disk_usage(self) -> DiskUsage:
 		"""Reads what the images, machines, named volumes and build cache hold on disk."""
 		return _wire.read(self._connection.read("/v1/system/df"), DiskUsage)
+
+	def state(self) -> SystemState:
+		"""Reads the service's latest snapshot of the system: every machine and fleet in every state, and whether Hyper-V is ready.
+
+		A record change made before this request is in the answer.
+		"""
+		return _wire.read(self._connection.read("/v1/system/state"), SystemState)
 
 	def prune(self, *, all: bool = False, volumes: bool = False) -> OperationHandle[PruneResult]:
 		"""Starts deleting what is not in use: exited machines, images without tags, children or machines, unused build cache and old operations.
