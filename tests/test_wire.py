@@ -7,6 +7,7 @@ import pytest
 
 from endia import Timestamp
 from endia._wire import camel, format_time, read
+from endia.machines import MachineCardDetail
 from endia.system import HostConfigurationView
 
 # Examples of use
@@ -73,3 +74,9 @@ def test_naive_datetime_is_refused_because_its_instant_is_unknown() -> None:
 def test_text_that_is_not_an_rfc_3339_time_is_refused() -> None:
 	with pytest.raises(ValueError, match="RFC 3339"):
 		Timestamp.parse("5 October 2026")
+
+
+def test_licensing_card_is_read_with_no_switch_and_no_address() -> None:
+	card = read({"network": "licensing", "switchName": None, "macAddress": "00155D010330", "ipv4Address": None}, MachineCardDetail)
+
+	assert (card.network, card.switch_name, card.mac_address, card.ipv4_address) == ("licensing", None, "00155D010330", None)

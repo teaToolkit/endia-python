@@ -96,9 +96,17 @@ class MachineCardDetail:
 	"""One network card of a machine."""
 
 	network: str
-	switch_name: str
+	"""The fleet network the card is on, ``internet`` for the card on the host's internet switch, or ``licensing`` for the Licensing
+	card: a card connected to no switch that carries the MAC address Windows activated its evaluation with, so that a machine with
+	internal networks only keeps its activation."""
+
+	switch_name: str | None
+	"""The Hyper-V switch the card is connected to, or None for the Licensing card, which is connected to none."""
+
 	mac_address: str
 	ipv4_address: str | None = None
+	"""The card's static IPv4 address on a fleet network, or None for the ``internet`` card, which takes its address by DHCP, and for the
+	Licensing card, which has none."""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
