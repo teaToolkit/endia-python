@@ -34,7 +34,7 @@ with EastIndiaClient.from_env() as client:
 	assert result.exit_code == 3010
 ```
 
-A test running inside a machine can drive that machine with the same `EastIndiaClient` class and the same route groups. `EastIndiaClient.local()` connects to the EastIndia guest service in the machine, through the Windows named pipe `\\.\pipe\eastindia_guest`, with no certificate; the test must run as an administrator. The guest service names its own machine `local`, and the constant `endia.LOCAL_MACHINE` holds that name:
+A test running inside a machine can drive that machine with the same `EastIndiaClient` class and the same route groups. `EastIndiaClient.local()` connects to the EastIndia guest service in the machine, through the Windows named pipe `\\.\pipe\eastindia_guest`, with no certificate. The test must run as LocalSystem or as a member of the machine's Administrators group, elevated or not. The same connection works on a Windows PC that EastIndia did not make, once the guest service is installed there from the MSI named East India Standalone Guest. The guest service names its own machine `local`, and the constant `endia.LOCAL_MACHINE` holds that name:
 
 ```python
 from endia import LOCAL_MACHINE, EastIndiaClient
