@@ -107,7 +107,9 @@ class ConnectionFailure(enum.Enum):
 	"""Why no answer came."""
 
 	UNREACHABLE = "unreachable"
-	"""Nothing answered at the address, or the connection broke before the answer arrived."""
+	"""Nothing answered at the address, or the connection broke before the answer arrived. Through a named pipe it also means
+	that the pipe could not be opened: it does not exist, Windows refused the caller, or the computer is not running Windows; the
+	exception's message says which."""
 
 	CERTIFICATE_REFUSED = "certificateRefused"
 	"""The service refused the client certificate: it comes from another authority, has expired or was revoked."""
@@ -122,12 +124,18 @@ class ConnectionFailure(enum.Enum):
 class EastIndiaConnectionError(EastIndiaError):
 	"""No answer came from the service."""
 
-	def __init__(self, address: str, failure: ConnectionFailure) -> None:
+	def __init__(self, address: str, failure: ConnectionFailure, *, reason: str | None = None) -> None:
+		"""Records why no answer came.
+
+		Args:
+			reason: What happened and what to do, in place of the message the failure gives, when the client knows more, such as
+				why Windows refused to open a named pipe.
+		"""
 		self.address = address
-		"""The service's host and port."""
+		"""The service's host and port, or the path of its named pipe."""
 		self.failure = failure
 		"""Why no answer came."""
-		super().__init__(_describe_failure(address, failure))
+		super().__init__(reason if reason is not None else _describe_failure(address, failure))
 
 
 def _describe_failure(address: str, failure: ConnectionFailure) -> str:

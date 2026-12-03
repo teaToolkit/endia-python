@@ -2,7 +2,7 @@
 
 Client for EastIndia, which runs Windows desktop test machines that tests drive like Docker containers. Early preview: the product is not released yet.
 
-The package needs Python 3.10 or later and is imported as `endia`. It calls the EastIndia service's HTTPS API, so a test written in Python can build images, bring fleets of machines up and down, and run programs in them without the `endia` command line.
+The package needs Python 3.10 or later and is imported as `endia`. It calls the EastIndia service's HTTPS API. A test running inside a machine can instead call the same API on the EastIndia guest service, which runs in the machine, through a Windows named pipe. Either way, a test written in Python can build images, bring fleets of machines up and down, and run programs in them without the `endia` command line.
 
 ## Example
 
@@ -32,4 +32,13 @@ with EastIndiaClient.from_env() as client:
 
 	result = client.execs.run("classroom-server-1", ["cmd", "/c", "exit 3010"])
 	assert result.exit_code == 3010
+```
+
+A test running inside a machine can drive that machine with the same `EastIndiaClient` class and the same route groups. `EastIndiaClient.local()` connects to the EastIndia guest service in the machine, through the Windows named pipe `\\.\pipe\eastindia_guest`, with no certificate; the test must run as an administrator. The guest service names its own machine `local`, and the constant `endia.LOCAL_MACHINE` holds that name:
+
+```python
+from endia import LOCAL_MACHINE, EastIndiaClient
+
+with EastIndiaClient.local() as client:
+	print(client.execs.run(LOCAL_MACHINE, ["cmd", "/c", "ver"]).stdout)
 ```

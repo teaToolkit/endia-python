@@ -4,6 +4,9 @@ The server runs aiohttp on its own thread and event loop, on a free port of 127.
 signed by a test authority, and refuses any client certificate that the same authority did not sign. Each test registers the
 answer of the routes it calls with ``route``; a request to any other route is answered 404 ``NOT_FOUND``. Every request is
 recorded, with its headers and body, so that a test can assert what the client sent.
+
+Started without TLS settings, the same server speaks plain HTTP, as the EastIndia guest service does on its named pipe; the tests
+of the local connection put a socket connected to it where the pipe would be.
 """
 
 import asyncio
@@ -120,9 +123,9 @@ class FakeService:
 
 
 class FakeServiceThread:
-	"""Runs a fake service on its own thread until stopped."""
+	"""Runs a fake service on its own thread until stopped: over HTTPS with the TLS settings given, or plain HTTP with None."""
 
-	def __init__(self, server_tls: ssl.SSLContext) -> None:
+	def __init__(self, server_tls: ssl.SSLContext | None) -> None:
 		self._tls = server_tls
 		self._loop = asyncio.new_event_loop()
 		self._started = threading.Event()

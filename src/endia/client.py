@@ -7,8 +7,8 @@ from collections.abc import Mapping
 from types import TracebackType
 
 from . import _wire
-from ._connection import Connection, ConnectionSettings, tls_context
-from ._environment import choose, parse_tcp_address
+from ._connection import Connection, ConnectionSettings, PipeEndpoint, TlsEndpoint, tls_context
+from ._environment import PipeAddress, choose, parse_address
 from .archives import ArchivesClient
 from .bases import BasesClient
 from .desktop import DesktopClient
@@ -31,12 +31,20 @@ DEFAULT_REQUEST_RETRIES = 2
 DEFAULT_RETRY_DELAY = 1.0
 """The seconds between those attempts, as the CLI's default."""
 
+LOCAL_MACHINE = "local"
+"""The name of the one machine that ``EastIndiaClient.local()`` reaches: the machine the caller runs in."""
+
+LOCAL_PIPE = "eastindia_guest"
+"""The named pipe on which the EastIndia guest service, inside each machine, answers the API: ``\\\\.\\pipe\\eastindia_guest``."""
+
 
 class EastIndiaClient:
 	"""A client of one EastIndia service, as one caller.
 
-	Every request goes over mutual TLS: the client presents the caller's certificate, and accepts the server only when its
-	certificate chains to EastIndia's own authority, ``ca.pem``, and names the address. The route groups are attributes:
+	A client made with the constructor sends every request over mutual TLS: it presents the caller's certificate, and accepts the
+	server only when its certificate chains to EastIndia's own authority, ``ca.pem``, and names the address. A client made with
+	``local()`` sends plain HTTP through a named pipe on this computer instead, and Windows checks the caller when the pipe is
+	opened. The route groups are the same either way, and are attributes:
 	``images``, ``bases``, ``operations``, ``fleets``, ``machines``, ``volumes``, ``execs``, ``archives``, ``processes``,
 	``desktop``, ``stats`` and ``system``. A client is used from one thread at a time; close it, or use it in a ``with`` block,
 	to close its connections.
@@ -56,7 +64,8 @@ class EastIndiaClient:
 		"""Connects to a service.
 
 		Args:
-			host: The service's address, ``tcp://<host>:<port>`` as the CLI writes it, or ``https://<host>:<port>``.
+			host: The service's address, ``tcp://<host>:<port>`` as the CLI writes it, or ``https://<host>:<port>``. A named pipe is
+				reached with ``local()`` instead.
 			ca_file: EastIndia's authority, ``ca.pem``, which the server's certificate must chain to.
 			cert_file: The caller's client certificate, ``cert.pem``.
 			key_file: The client certificate's unencrypted private key, ``key.pem``.
@@ -71,15 +80,61 @@ class EastIndiaClient:
 			FileNotFoundError: A certificate file does not exist.
 			ssl.SSLError: A file does not hold a certificate, or the key does not belong to the certificate.
 		"""
-		name, port = parse_tcp_address(host)
-		settings = ConnectionSettings(
-			host=name,
-			port=port,
+		address = parse_address(host)
+		if isinstance(address, PipeAddress):
+			raise ValueError(
+				f"The address '{host}' is a named pipe, which needs no certificate; connect with EastIndiaClient.local('{address.name}')."
+			)
+		endpoint = TlsEndpoint(
+			host=address.host,
+			port=address.port,
 			tls=tls_context(os.fspath(ca_file), os.fspath(cert_file), os.fspath(key_file)),
-			request_timeout=request_timeout,
-			request_retries=request_retries,
-			retry_delay=retry_delay,
 		)
+		self._attach(
+			ConnectionSettings(endpoint=endpoint, request_timeout=request_timeout, request_retries=request_retries, retry_delay=retry_delay)
+		)
+
+	@classmethod
+	def local(
+		cls,
+		pipe: str = LOCAL_PIPE,
+		*,
+		request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
+		request_retries: int = DEFAULT_REQUEST_RETRIES,
+		retry_delay: float = DEFAULT_RETRY_DELAY,
+	) -> EastIndiaClient:
+		"""Connects through a named pipe on this computer, by default to the EastIndia guest service of the machine the caller runs
+		in, which names that machine ``LOCAL_MACHINE``, ``"local"``.
+
+		The pipe carries plain HTTP with no certificate, because Windows checks the caller when the pipe is opened. Nothing is
+		opened until the first request. When the pipe does not exist, Windows refuses the caller, or the computer does not run
+		Windows, that request raises ``EastIndiaConnectionError`` whose message says which, and what to do.
+
+		Args:
+			pipe: The pipe's name, the part of its path after ``\\\\.\\pipe\\``.
+			request_timeout: The seconds a request may take to open the pipe, and to deliver each read of its answer, with the same
+				exceptions as the constructor's.
+			request_retries: How many times a changing request is sent again, with the same ``Idempotency-Key``, after its
+				connection failed before any reply.
+			retry_delay: The seconds between those attempts.
+
+		Raises:
+			ValueError: The pipe's name is empty or holds a ``/`` or a ``\\``.
+		"""
+		if not pipe or "/" in pipe or "\\" in pipe:
+			raise ValueError(f"Expected the name of a named pipe, such as {LOCAL_PIPE}; found '{pipe}'.")
+		client = cls.__new__(cls)
+		client._attach(
+			ConnectionSettings(
+				endpoint=PipeEndpoint(name=pipe),
+				request_timeout=request_timeout,
+				request_retries=request_retries,
+				retry_delay=retry_delay,
+			)
+		)
+		return client
+
+	def _attach(self, settings: ConnectionSettings) -> None:
 		self._connection = Connection(settings)
 		self.operations = OperationsClient(self._connection)
 		"""Operations: list, inspect, logs, cancel and wait."""
@@ -114,18 +169,25 @@ class EastIndiaClient:
 		``EASTINDIA_HOST`` names the address, with the certificate files in the folder ``EASTINDIA_CERT_PATH`` names. Without it,
 		the CLI's context is used: ``EASTINDIA_CONTEXT``, else the current context of the CLI's configuration folder, else the
 		built-in context ``default``. The configuration folder is ``EASTINDIA_CONFIG``, else ``.eastindia`` in the user's home
-		folder; its ``config.json`` also gives the retries.
+		folder; its ``config.json`` also gives the retries. An address of a named pipe, ``npipe:////./pipe/<name>``, connects
+		through that pipe as ``local()`` does, and needs no certificate files.
 
 		Args:
 			environment: The variables to read; None reads the process's own.
 
 		Raises:
-			ValueError: The configuration is invalid, the context does not exist, or it connects over a named pipe.
+			ValueError: The configuration is invalid, the context does not exist, or its address has neither a TCP address's form
+				nor a named pipe's on this computer.
 			FileNotFoundError: A certificate file does not exist.
 		"""
 		target = choose(os.environ if environment is None else environment)
+		address = target.address
+		if isinstance(address, PipeAddress):
+			return cls.local(
+				address.name, request_timeout=request_timeout, request_retries=target.request_retries, retry_delay=target.retry_delay
+			)
 		return cls(
-			f"tcp://{target.host}:{target.port}",
+			f"tcp://{address.host}:{address.port}",
 			ca_file=target.ca_file,
 			cert_file=target.cert_file,
 			key_file=target.key_file,
@@ -136,7 +198,7 @@ class EastIndiaClient:
 
 	@property
 	def address(self) -> str:
-		"""The service's host and port."""
+		"""The service's host and port, or the path of the named pipe."""
 		return self._connection.settings.address
 
 	def version(self) -> VersionInfo:

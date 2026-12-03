@@ -1,6 +1,6 @@
 # endia
 
-`endia` is the Python client of EastIndia, the Windows service that runs Hyper-V Windows virtual machines ("machines") for tests and is driven as Docker drives containers. It calls EastIndia's HTTPS API over mutual TLS and gives each answer as a typed record, so a test runner written in Python drives EastIndia without the `endia` CLI: a refusal arrives as an exception carrying the API's error code, and a program's exit code arrives in full. The import package is `endia`; it needs Python 3.10 or later, and its API is synchronous.
+`endia` is the Python client of EastIndia, the Windows service that runs Hyper-V Windows virtual machines ("machines") for tests and is driven as Docker drives containers. It calls EastIndia's HTTPS API over mutual TLS, or the same API as plain HTTP through a named pipe from inside a machine, and gives each answer as a typed record, so a test runner written in Python drives EastIndia without the `endia` CLI: a refusal arrives as an exception carrying the API's error code, and a program's exit code arrives in full. The import package is `endia`; it needs Python 3.10 or later, and its API is synchronous.
 
 ## How to use it
 
@@ -25,6 +25,18 @@ client = EastIndiaClient(
 	key_file="/run/eastindia/key.pem",
 )
 ```
+
+**Connect from inside a machine.** The EastIndia guest service runs inside each machine and answers the same routes on the Windows named pipe `\\.\pipe\eastindia_guest`, as plain HTTP without TLS. It answers for one machine, the one it runs in, which it names `local`; `endia.LOCAL_MACHINE` holds that name. A test running in the machine connects with `EastIndiaClient.local()` and needs no certificate files, because Windows checks who opens the pipe. The guest service's pipe admits administrators only, so the test must run as an administrator, from an elevated process. Every route group works as it does over TCP, including uploads, downloads and the WebSocket of an attached exec.
+
+```python
+from endia import LOCAL_MACHINE, EastIndiaClient
+
+with EastIndiaClient.local() as client:
+	result = client.execs.run(LOCAL_MACHINE, ["cmd", "/c", "ver"])
+	client.archives.copy_out(LOCAL_MACHINE, "C:/Tests/results/.", "C:/evidence")
+```
+
+`EastIndiaClient.local("eastindia_engine")` names another pipe on the same computer, here the one the EastIndia service on the host answers on. `from_env` connects through a pipe too when `EASTINDIA_HOST`, or the context's address, is a pipe's address in Docker's form, `npipe:////./pipe/<name>`.
 
 **Images.** A build packs a context folder as `endia build` packs it, and starts an operation; `result()` waits for it and gives the image it made.
 
@@ -133,6 +145,8 @@ except EastIndiaConnectionError as failed:
 	print(failed.failure)   # UNREACHABLE, CERTIFICATE_REFUSED, SERVER_NOT_TRUSTED or TIMED_OUT
 ```
 
+When a pipe cannot be opened, the request raises `EastIndiaConnectionError` with the failure `UNREACHABLE`, and its message says what happened and what to do: the pipe does not exist, so the guest service is not installed or not running; Windows refused the account, so the test must run as an administrator; or the computer does not run Windows, which has the only named pipes.
+
 ### A test runner's steps with the SDK
 
 A test runner that drives EastIndia through the CLI runs a PowerShell script in a machine with `endia exec`, waits for a desktop element with `endia desktop wait`, and types a password with `endia desktop set-value --secret-stdin`. It must recognise EastIndia's own failures by the text `Error response from EastIndia:` and tell them from the script's exit code, and on Linux it receives that exit code modulo 256. Through the SDK the same steps look like this:
@@ -179,16 +193,16 @@ with EastIndiaClient.from_env() as client:
 
 | Folder or file | What it holds |
 |---|---|
-| `src/endia/` | the package: `client.py` (`EastIndiaClient`), one module per area with its records and route group (`images`, `bases`, `operations`, `fleets`, `machines`, `volumes`, `execs`, `archives`, `processes`, `desktop`, `stats`, `system`), and `errors.py`. Modules whose names start with `_` are internal: the connection, the JSON conventions, the query string, the ignore-file rules, the tar archives, the fleet archive and the choice of connection from the environment |
-| `tests/` | unit tests against `fake_service.py`, a real HTTPS server with mutual TLS whose routes each test supplies; `test_live.py`, which runs against the real service only when `EASTINDIA_LIVE=1` |
+| `src/endia/` | the package: `client.py` (`EastIndiaClient`), one module per area with its records and route group (`images`, `bases`, `operations`, `fleets`, `machines`, `volumes`, `execs`, `archives`, `processes`, `desktop`, `stats`, `system`), and `errors.py`. Modules whose names start with `_` are internal: the connection, the JSON conventions, the query string, the ignore-file rules, the tar archives, the fleet archive, the choice of connection from the environment, the named pipe (`_pipe.py`, the one module that calls Windows) and HTTP and the WebSocket over it (`_pipe_transport.py`) |
+| `tests/` | unit tests against `fake_service.py`, a real HTTPS server with mutual TLS whose routes each test supplies, which also runs as plain HTTP for `test_local.py`, where a socket stands in for the named pipe; `test_live.py`, which runs against the real service only when `EASTINDIA_LIVE=1` |
 | `pyproject.toml` | the package, its dependencies, and the settings of pytest, mypy and ruff |
 
 ## What it does not do
 
 * It has no asynchronous client: test runners are mostly synchronous.
-* It does not reach the named pipe. `from_env` refuses a context on the pipe, which is the built-in context `default` on Windows.
-* It has no client-certificate routes (`endia context export`, `cert ls`, `cert rm`): the service answers them only on the named pipe.
-* It cannot change how often the service reads its snapshot of the system (`PUT /v1/system/state-refresh`): the service accepts that change only on the named pipe, and refuses it over HTTPS with `PERMISSION_DENIED`.
+* It reaches a named pipe only on the computer it runs on, never a pipe on another computer.
+* It has no client-certificate routes (`endia context export`, `cert ls`, `cert rm`), which the service on the host answers only on its named pipe.
+* It has no call that changes how often the service reads its snapshot of the system (`PUT /v1/system/state-refresh`). The service on the host accepts that change only on its named pipe, and refuses it over HTTPS with `PERMISSION_DENIED`.
 * It reads no Compose file: `fleets.up` takes the resolved model.
 * A copy never follows a symbolic link, as `endia cp` does without `-L`.
 * A client is used from one thread at a time.
@@ -198,10 +212,11 @@ with EastIndiaClient.from_env() as client:
 * **Server trust.** The server's certificate must chain to the authority in `ca_file`, be meant for server authentication and name the address the client connects to. The operating system's trust store is never consulted, and verification cannot be turned off.
 * **Retries.** A request that changes something carries a new `Idempotency-Key` of 32 hexadecimal digits. When the request's connection fails before any reply, the client sends the request again with the same key, up to `request_retries` times (2 by default) and `retry_delay` seconds apart (1 by default). The service recognises the key and does the work once. A read is not sent again.
 * **Requests sent once.** `bases.prepare`, `desktop.answer_prompt` and `desktop.set_secret` send their request once, with no `Idempotency-Key`, no repeat after a failed connection and no time limit of the client's own, because each carries a password or a secret. `desktop.screenshot` carries no key either, because it changes nothing.
-* **Time limit.** `request_timeout` (100 seconds by default) limits connecting and each read of an answer. It does not apply to an upload (a build's context, a fleet's archive or a copy into a machine), a streamed answer such as a followed log, `processes.wait` and `processes.stop`, `desktop.wait`, and the requests sent once. A request that runs out of time raises `EastIndiaConnectionError` with `TIMED_OUT`, and is not sent again.
-* **`from_env`.** It takes the first of these that is set: `EASTINDIA_HOST`, with the certificate files `ca.pem`, `cert.pem` and `key.pem` in `EASTINDIA_CERT_PATH`, else in the configuration folder; `EASTINDIA_CONTEXT`; `currentContext` in the configuration folder's `config.json`; and the built-in context `default`, which on Linux is `tcp://127.0.0.1:7443` with the files in the configuration folder. The configuration folder is `EASTINDIA_CONFIG`, else `~/.eastindia`. A stored context is read where the CLI writes it: `contexts/meta/<SHA-256 of the name>/meta.json` and `contexts/tls/<SHA-256 of the name>/eastindia/`. `config.json`'s `requestRetries` (0 to 10) and `requestRetryDelayMilliseconds` (at least 100) set the retries; an unknown key or a value out of range raises `ValueError`.
+* **Time limit.** `request_timeout` (100 seconds by default) limits connecting, or opening a pipe, and each read of an answer. It does not apply to an upload (a build's context, a fleet's archive or a copy into a machine), a streamed answer such as a followed log, `processes.wait` and `processes.stop`, `desktop.wait`, and the requests sent once. A request that runs out of time raises `EastIndiaConnectionError` with `TIMED_OUT`, and is not sent again. On a pipe, opening waits while every instance of the pipe is busy with another client, for at most `request_timeout`; and writing a request has no time limit, because a write waits until the service has room for the bytes.
+* **`from_env`.** It takes the first of these that is set: `EASTINDIA_HOST`, with the certificate files `ca.pem`, `cert.pem` and `key.pem` in `EASTINDIA_CERT_PATH`, else in the configuration folder; `EASTINDIA_CONTEXT`; `currentContext` in the configuration folder's `config.json`; and the built-in context `default`, which on Linux is `tcp://127.0.0.1:7443` with the files in the configuration folder, and on Windows the host service's pipe, `npipe:////./pipe/eastindia_engine`. An address of the form `npipe:////./pipe/<name>` connects through that pipe on this computer, as `local(<name>)` does, and needs no certificate files; a pipe address of any other form raises `ValueError`. The configuration folder is `EASTINDIA_CONFIG`, else `~/.eastindia`. A stored context is read where the CLI writes it: `contexts/meta/<SHA-256 of the name>/meta.json` and `contexts/tls/<SHA-256 of the name>/eastindia/`. `config.json`'s `requestRetries` (0 to 10) and `requestRetryDelayMilliseconds` (at least 100) set the retries; an unknown key or a value out of range raises `ValueError`.
 * **Operations.** `OperationHandle.wait` and `result` read the operation's state once a second. A `timeout` that passes raises `TimeoutError`, and the operation carries on.
 * **Fleet wait.** `fleets.wait` reads the fleet once a second, as `endia compose up --wait` does. It waits for the machines of the named services and of every service they depend on, or of every service when none is named. A `timeout` that passes raises `TimeoutError`, and the machines carry on.
+* **The named pipe.** `local()` opens nothing until the first request. Each connection of the client opens the pipe once and sends HTTP/1.1 on it, with the host `localhost`; the pipe, not the host, decides where the requests go. The client opens the pipe at Windows' identification level: the service may learn which account is calling, but may not act as that account. Retries, `Idempotency-Key` and the time limits are as over TCP, except for the write noted under 'Time limit'. The WebSocket of an attached exec opens the pipe for itself and sends no pings, because no proxy stands between the client and the service. `address` is the pipe's path, such as `\\.\pipe\eastindia_guest`.
 * **Exec.** Attached, a WebSocket carries the program's output in Docker's multiplexed frames, which `ExecSession` gives as `(StreamKind, bytes)` pairs. The exec's state then gives the exit code: 127 for a program that was not found and 126 for one that could not start, with the reason in `start_error`; None when a restart of the machine ended the program.
 * **Times.** A time the service wrote is a `Timestamp`, an aware `datetime` in UTC that remembers the service's text. The service writes times to 100 nanoseconds, finer than a `datetime`, so a process's `started` time sent back with a `Timestamp` names exactly the process the service named.
 * **Build contexts.** `images.build` sends every file, folder and link of the context folder except those the ignore file leaves out. Without `dockerfile` the recipe is `Endiafile` in the folder when it exists, and `Dockerfile` otherwise. The ignore file is the first that exists of the recipe's own `.endiaignore` and `.dockerignore`, each named as the recipe followed by that name, and then `.endiaignore` and `.dockerignore` at the folder's root. A fleet's build contexts follow the same rules. The recipe and the ignore file are always sent, and a link is sent as a link. A recipe outside the folder is added at the archive's root as `.dockerfile.` followed by 16 random hexadecimal digits. `images.build_archive` sends a tar archive the caller has packed.

@@ -8,7 +8,8 @@ the user's home folder.
 The CLI keeps contexts in Docker's layout: ``contexts/meta/<SHA-256 of the name>/meta.json`` names the address, and
 ``contexts/tls/<SHA-256 of the name>/eastindia/`` holds ``ca.pem``, ``cert.pem`` and ``key.pem``. The built-in context ``default``
 is not stored. On Linux it is ``tcp://127.0.0.1:7443`` with the certificate files in the configuration folder; on Windows it is the
-service's named pipe.
+service's named pipe. An address of a named pipe, ``npipe:////./pipe/<name>``, needs no certificate files: Windows checks the
+caller when the pipe is opened.
 """
 
 import hashlib
@@ -38,34 +39,56 @@ _DELAY_MINIMUM = 100
 _KNOWN_KEYS = frozenset({"currentContext", _RETRIES_KEY, _DELAY_KEY})
 
 _TCP_ADDRESS = re.compile(r"tcp://(?P<host>\[[^\]]+\]|[^:/\[\]]+):(?P<port>\d+)/?")
+_PIPE_ADDRESS = re.compile(r"npipe:////\./pipe/(?P<name>[^/\\]+)")
+
+
+@dataclass(frozen=True)
+class TcpAddress:
+	"""A service reached over TCP with mutual TLS."""
+
+	host: str
+	port: int
+
+
+@dataclass(frozen=True)
+class PipeAddress:
+	"""A service reached through a named pipe on this computer, as plain HTTP."""
+
+	name: str
+	"""The pipe's name, such as ``eastindia_engine``; its path is ``\\\\.\\pipe\\`` followed by the name."""
 
 
 @dataclass(frozen=True, kw_only=True)
 class Target:
 	"""Where to connect and with which files, as the environment and the CLI's configuration choose it."""
 
-	host: str
-	port: int
+	address: TcpAddress | PipeAddress
 	ca_file: str
+	"""The certificate files, which only an address over TCP uses."""
+
 	cert_file: str
 	key_file: str
 	request_retries: int
 	retry_delay: float
 
 
-def parse_tcp_address(address: str) -> tuple[str, int]:
-	"""Reads an address of the form ``tcp://<host>:<port>``, or ``https://<host>:<port>``, into its host and port.
+def parse_address(address: str) -> TcpAddress | PipeAddress:
+	"""Reads an address as the CLI writes it: ``tcp://<host>:<port>`` or ``https://<host>:<port>`` over TCP, or
+	``npipe:////./pipe/<name>`` for a named pipe on this computer, as Docker writes it.
 
 	Raises:
-		ValueError: The address has another form, such as a named pipe's.
+		ValueError: The address has another form, such as a pipe on another computer.
 	"""
+	if address.startswith("npipe:"):
+		pipe = _PIPE_ADDRESS.fullmatch(address)
+		if pipe is None:
+			raise ValueError(f"Expected a named pipe of the form npipe:////./pipe/<name>; found '{address}'.")
+		return PipeAddress(pipe["name"])
 	text = "tcp://" + address.removeprefix("https://") if address.startswith("https://") else address
 	match = _TCP_ADDRESS.fullmatch(text)
 	if match is None:
-		if address.startswith("npipe:"):
-			raise ValueError(f"The address '{address}' is a named pipe, which this SDK does not reach; use a context or address over TCP.")
 		raise ValueError(f"Expected an address of the form tcp://<host>:<port>; found '{address}'.")
-	return match["host"].strip("[]"), int(match["port"])
+	return TcpAddress(match["host"].strip("[]"), int(match["port"]))
 
 
 def choose(environment: Mapping[str, str]) -> Target:
@@ -73,7 +96,7 @@ def choose(environment: Mapping[str, str]) -> Target:
 
 	Raises:
 		ValueError: ``config.json`` holds an unknown key or a value out of range; the context named does not exist; or the
-			address chosen is not over TCP.
+			address chosen has neither a TCP address's form nor a named pipe's.
 	"""
 	folder = Path(environment.get(CONFIG_VARIABLE) or Path.home() / ".eastindia")
 	settings = _read_settings(folder / "config.json")
@@ -83,10 +106,8 @@ def choose(environment: Mapping[str, str]) -> Target:
 	else:
 		name = environment.get(CONTEXT_VARIABLE) or settings.get("currentContext") or DEFAULT_CONTEXT
 		address, certificates = _context(folder, name)
-	host, port = parse_tcp_address(address)
 	return Target(
-		host=host,
-		port=port,
+		address=parse_address(address),
 		ca_file=str(certificates / "ca.pem"),
 		cert_file=str(certificates / "cert.pem"),
 		key_file=str(certificates / "key.pem"),

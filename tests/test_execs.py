@@ -92,9 +92,17 @@ def test_refused_upgrade_reads_the_refusal_from_its_body(service: FakeService, c
 
 
 def _serve_exec(
-	service: FakeService, *, frames: list[tuple[int, bytes]], exit_code: int, start_error: str | None = None, echo_input: bool = False
+	service: FakeService,
+	*,
+	frames: list[tuple[int, bytes]],
+	exit_code: int,
+	start_error: str | None = None,
+	echo_input: bool = False,
+	machine: str = "lab-1",
 ) -> None:
-	"""Answers one exec in machine lab-1: its creation, its attached start, which sends the frames and closes, and its state."""
+	"""Answers one exec in the machine, lab-1 unless named: its creation, its attached start, which sends the frames and closes,
+	and its state.
+	"""
 
 	async def create(_: web.Request) -> web.Response:
 		return web.json_response({"id": EXEC_ID})
@@ -121,7 +129,7 @@ def _serve_exec(
 		return web.json_response(
 			{
 				"id": EXEC_ID,
-				"machine": "lab-1",
+				"machine": machine,
 				"cmd": ["program"],
 				"tty": False,
 				"detached": False,
@@ -131,7 +139,7 @@ def _serve_exec(
 			},
 		)
 
-	service.route("POST", "/v1/machines/lab-1/exec", create)
+	service.route("POST", f"/v1/machines/{machine}/exec", create)
 	service.route("GET", f"/v1/execs/{EXEC_ID}/start", start)
 	service.route("GET", f"/v1/execs/{EXEC_ID}", inspect)
 

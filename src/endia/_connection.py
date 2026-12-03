@@ -1,6 +1,7 @@
 """The one connection that every route group of a client shares.
 
-Over HTTPS it presents the caller's client certificate and accepts the server only through EastIndia's own authority. A request
+Over HTTPS it presents the caller's client certificate and accepts the server only through EastIndia's own authority. Through a
+named pipe on this computer it sends plain HTTP, because Windows checks the caller when the pipe is opened. A request
 that changes something carries an ``Idempotency-Key`` and is sent again with the same key when its connection fails before any
 reply. This module is also the one place where a refusal becomes ``EastIndiaApiError`` and a failure to connect becomes
 ``EastIndiaConnectionError``.
@@ -15,7 +16,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
-from typing import IO, Any
+from typing import IO, Any, Protocol
 
 import httpx
 from websockets.exceptions import InvalidHandshake, InvalidStatus
@@ -23,6 +24,8 @@ from websockets.sync.client import ClientConnection
 from websockets.sync.client import connect as connect_websocket
 
 from . import _wire
+from ._pipe import PipeUnavailableError, pipe_path
+from ._pipe_transport import PIPE_BASE_URL, PipeTransport, PipeWebSocket
 from .errors import ApiError, ConnectionFailure, EastIndiaApiError, EastIndiaConnectionError
 
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -37,8 +40,8 @@ _UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True, kw_only=True)
-class ConnectionSettings:
-	"""Where the service is, how it is reached, and how patiently."""
+class TlsEndpoint:
+	"""A service reached over TCP with mutual TLS."""
 
 	host: str
 	"""The service's host name or address, which its certificate must name."""
@@ -48,6 +51,32 @@ class ConnectionSettings:
 
 	tls: ssl.SSLContext
 	"""The TLS settings: the client certificate, and the authority that the server's certificate must chain to."""
+
+	@property
+	def address(self) -> str:
+		"""The host and port, as a URL and messages write them, with an IPv6 address in brackets."""
+		return f"[{self.host}]:{self.port}" if ":" in self.host else f"{self.host}:{self.port}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class PipeEndpoint:
+	"""A service reached through a named pipe on this computer, with plain HTTP and no certificate."""
+
+	name: str
+	"""The pipe's name, such as ``eastindia_guest``."""
+
+	@property
+	def address(self) -> str:
+		"""The pipe's path, such as ``\\\\.\\pipe\\eastindia_guest``, as messages write it."""
+		return pipe_path(self.name)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConnectionSettings:
+	"""Where the service is, how it is reached, and how patiently."""
+
+	endpoint: TlsEndpoint | PipeEndpoint
+	"""How the service is reached: over TCP with mutual TLS, or through a named pipe."""
 
 	request_timeout: float
 	"""The seconds allowed to connect, and to wait for each read of an answer, where a time limit applies."""
@@ -60,8 +89,28 @@ class ConnectionSettings:
 
 	@property
 	def address(self) -> str:
-		"""The host and port, as a URL and messages write them, with an IPv6 address in brackets."""
-		return f"[{self.host}]:{self.port}" if ":" in self.host else f"{self.host}:{self.port}"
+		"""Where the service is, as messages write it: the host and port, or the pipe's path."""
+		return self.endpoint.address
+
+
+class MessageSocket(Protocol):
+	"""An open WebSocket as the exec session uses it, over TCP or through a pipe."""
+
+	def __iter__(self) -> Iterator[str | bytes]:
+		"""Gives each message until the service closes the WebSocket.
+
+		Raises:
+			ConnectionClosedError: The connection ended without a clean close.
+		"""
+		...
+
+	def send(self, message: bytes) -> None:
+		"""Sends one binary message."""
+		...
+
+	def close(self) -> None:
+		"""Closes the WebSocket; an iteration in another thread then ends."""
+		...
 
 
 def tls_context(ca_file: str, cert_file: str, key_file: str) -> ssl.SSLContext:
@@ -116,12 +165,20 @@ class Connection:
 
 	def __init__(self, settings: ConnectionSettings, transport: httpx.BaseTransport | None = None) -> None:
 		self.settings = settings
-		self._http = httpx.Client(
-			base_url=f"https://{settings.address}",
-			verify=settings.tls,
-			timeout=settings.request_timeout,
-			transport=transport,
-		)
+		endpoint = settings.endpoint
+		if isinstance(endpoint, PipeEndpoint):
+			self._http = httpx.Client(
+				base_url=PIPE_BASE_URL,
+				timeout=settings.request_timeout,
+				transport=transport or PipeTransport(endpoint.address),
+			)
+		else:
+			self._http = httpx.Client(
+				base_url=f"https://{endpoint.address}",
+				verify=endpoint.tls,
+				timeout=settings.request_timeout,
+				transport=transport,
+			)
 
 	def close(self) -> None:
 		"""Closes the connection's sockets."""
@@ -196,33 +253,45 @@ class Connection:
 		finally:
 			response.close()
 
-	def websocket(self, path: str, owner: ExitStack) -> ClientConnection:
-		"""Opens a route as a WebSocket, over the same mutual TLS as every other request. Closing ``owner`` closes it.
+	def websocket(self, path: str, owner: ExitStack) -> MessageSocket:
+		"""Opens a route as a WebSocket, over the same mutual TLS or the same pipe as every other request. Closing ``owner``
+		closes it.
 
 		Raises:
 			EastIndiaApiError: The service refused the upgrade; the refusal's body says why.
 			EastIndiaConnectionError: No answer came.
 		"""
 		try:
-			opened = owner.enter_context(
-				connect_websocket(
-					f"wss://{self.settings.address}{path}",
-					ssl=self.settings.tls,
-					open_timeout=self.settings.request_timeout,
-					max_size=None,
-					# The client sends a ping every 20 seconds, so that a proxy does not close a connection whose program prints nothing
-					# for a while. The client never closes the connection because a ping went unanswered, because the program may still
-					# be running.
-					ping_timeout=None,
-				),
-			)
+			opened = self._open_websocket(path, owner)
 		except InvalidStatus as refused:
 			response = refused.response
 			raise EastIndiaApiError(response.status_code, read_error(response.body or b"", response.headers.get(ERROR_HEADER))) from refused
+		except PipeUnavailableError as failed:
+			raise EastIndiaConnectionError(self.settings.address, ConnectionFailure.UNREACHABLE, reason=str(failed)) from failed
 		except (OSError, InvalidHandshake, TimeoutError) as failed:
 			raise EastIndiaConnectionError(self.settings.address, classify(failed)) from failed
-		# websockets 15 and 16 declare the entered connection as their base type; the synchronous client always enters a
-		# ClientConnection.
+		return opened
+
+	def _open_websocket(self, path: str, owner: ExitStack) -> MessageSocket:
+		endpoint = self.settings.endpoint
+		if isinstance(endpoint, PipeEndpoint):
+			on_pipe = PipeWebSocket.open(endpoint.address, path, self.settings.request_timeout)
+			owner.callback(on_pipe.close)
+			return on_pipe
+		opened = owner.enter_context(
+			connect_websocket(
+				f"wss://{endpoint.address}{path}",
+				ssl=endpoint.tls,
+				open_timeout=self.settings.request_timeout,
+				max_size=None,
+				# The client sends a ping every 20 seconds, so that a proxy does not close a connection whose program prints nothing
+				# for a while. The client never closes the connection because a ping went unanswered, because the program may still
+				# be running.
+				ping_timeout=None,
+			),
+		)
+		# websockets 15 and 16 declare connect()'s result as their base Connection type. Their synchronous client always returns a
+		# ClientConnection, and the assertion tells mypy so.
 		assert isinstance(opened, ClientConnection)
 		return opened
 
@@ -244,6 +313,8 @@ class Connection:
 			request.extensions["timeout"] = self._untimed().as_dict()
 		try:
 			response = self._http.send(request, stream=stream)
+		except PipeUnavailableError as failed:
+			raise EastIndiaConnectionError(self.settings.address, ConnectionFailure.UNREACHABLE, reason=str(failed)) from failed
 		except httpx.TimeoutException as failed:
 			raise EastIndiaConnectionError(self.settings.address, ConnectionFailure.TIMED_OUT) from failed
 		except httpx.TransportError as failed:

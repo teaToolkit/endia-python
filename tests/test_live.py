@@ -22,7 +22,7 @@ from endia import (
 	ErrorCode,
 	ExecTimeoutError,
 )
-from endia._environment import choose
+from endia._environment import TcpAddress, choose
 from endia.machines import MachineState
 
 pytestmark = pytest.mark.live
@@ -195,9 +195,12 @@ def test_client_certificate_the_service_did_not_issue_is_refused(tmp_path: Path)
 	stranger = Authority.create(tmp_path / "stranger", "Another authority")
 	cert_file, key_file = stranger.issue("client", ExtendedKeyUsageOID.CLIENT_AUTH)
 	service = choose(os.environ)
+	assert isinstance(service.address, TcpAddress), "this test needs the service over TCP"
 
 	with (
-		EastIndiaClient(f"tcp://{service.host}:{service.port}", ca_file=service.ca_file, cert_file=cert_file, key_file=key_file) as refused,
+		EastIndiaClient(
+			f"tcp://{service.address.host}:{service.address.port}", ca_file=service.ca_file, cert_file=cert_file, key_file=key_file
+		) as refused,
 		pytest.raises(EastIndiaConnectionError) as failed,
 	):
 		refused.version()
