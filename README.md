@@ -1,6 +1,6 @@
 # endia
 
-Client for EastIndia, which runs Windows desktop test machines that tests drive like Docker containers. Early preview: the product is not released yet.
+Client for EastIndia, which runs Windows desktop test machines that tests drive like Docker containers.
 
 The package needs Python 3.10 or later and is imported as `endia`. It calls the EastIndia service's HTTPS API. A test running inside a machine can instead call the same API on the EastIndia guest service, which runs in the machine, through a Windows named pipe. Either way, a test written in Python can build images, bring fleets of machines up and down, and run programs in them without the `endia` command line.
 

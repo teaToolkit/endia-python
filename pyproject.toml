@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "endia"
-version = "0.0.5"
-description = "Client for EastIndia, which runs Windows desktop test machines that tests drive like Docker containers. Early preview."
+version = "1.0.0"
+description = "Client for EastIndia, which runs Windows desktop test machines that tests drive like Docker containers."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -17,7 +17,7 @@ dependencies = [
 	"websockets>=15",
 ]
 classifiers = [
-	"Development Status :: 2 - Pre-Alpha",
+	"Development Status :: 5 - Production/Stable",
 	"Programming Language :: Python :: 3",
 	"Typing :: Typed",
 ]
